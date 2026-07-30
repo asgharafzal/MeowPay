@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: meowpay-db
+    environment:
+      POSTGRES_USER: meowpay
+      POSTGRES_PASSWORD: meowpay
+      POSTGRES_DB: meowpay
+    ports:
+      # 5433 on the host to avoid clashing with any locally installed Postgres
+      - "5433:5432"
+    volumes:
+      - meowpay-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meowpay"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+volumes:
+  meowpay-data:
