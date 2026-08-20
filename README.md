@@ -177,6 +177,109 @@ TRUNCATE needs its own trigger because it removes rows without looking at them,
 so row-level triggers never fire. Without it, the whole ledger could be wiped
 by one word.
 
+## Every error looks the same
+
+```json
+{
+  "code": "INSUFFICIENT_FUNDS",
+  "message": "Not enough treats.",
+  "requestId": "req_8f3a2c1d4e5b6a70"
+}
+```
+
+Three fields, three jobs, kept separate on purpose:
+
+| Field | For | Changes? |
+|---|---|---|
+| `code` | programs | **never** - an app on someone's phone branches on it |
+| `message` | humans | freely - reword or translate it any time |
+| `requestId` | support | per request |
+
+The usual mistake is having only `message`, which forces clients to write
+`if (error.message === 'Not enough treats')` - and then a wording change on our
+side silently breaks their app.
+
+### Why `INSUFFICIENT_FUNDS` is a 409
+
+- **400** says "your request is malformed". It is not.
+- **500** says "we broke". We did not - we worked correctly and said no.
+- **409** says "this conflicts with the current state". Exactly right, and it
+  carries the right hint: the same request later could succeed.
+
+### Nothing internal ever leaks
+
+A 500 says `"Something went wrong on our side."` and nothing else. Stack
+traces, SQL, table names and constraint names go to the logs - where we can
+read them and a stranger cannot. A leaked SQL error hands an attacker your
+schema for free.
+
+**A CHECK violation is a 500, not a 400.** If `ck_accounts_balance_not_negative`
+ever fires, the client did nothing wrong - our service let through a transfer it
+should have refused, and the database caught a bug we did not. A 400 would hide
+our own failure behind the caller's name and keep it out of our error alerts.
+
+## Request ids
+
+Every request gets an id. It goes on every log line, into the `X-Request-Id`
+response header, and into the body of every error. A cat quotes it to support,
+and support pulls the whole story with one filter.
+
+An id the caller sends is **kept**, so one click can be followed from browser to
+database as a single story - but only if it is printable, space-free and under
+128 characters. A request id is written into log files word for word, so a
+header containing a newline could forge log lines. That one is
+[log injection](https://owasp.org/www-community/attacks/Log_Injection), and it
+is a real technique for burying a real event inside noise.
+
+## Reading the logs
+
+```bash
+pnpm api:dev                          # colourful lines while developing
+LOG_FORMAT=json pnpm api:dev          # one JSON object per line
+```
+
+```
+[22:41:06.142] WARN: [web_click_00042] GET /v1/nope failed: ROUTE_NOT_FOUND
+```
+
+```json
+{"level":40,"requestId":"web_click_00042","req":{"method":"GET","url":"/v1/nope"},
+ "statusCode":404,"errorCode":"ROUTE_NOT_FOUND","msg":"GET /v1/nope failed: ROUTE_NOT_FOUND"}
+```
+
+Chase one request, or answer a question:
+
+```bash
+docker compose logs api | jq -c 'select(.requestId == "req_8f3a2c1d4e5b6a70")'
+docker compose logs api | jq -c 'select(.statusCode >= 400) | {requestId, errorCode}'
+```
+
+That second one is the payoff. On plain text logs it is a person and twenty
+minutes. On JSON it is one line - and it is the same shape Datadog, Loki and
+CloudWatch expect, so it moves to a real log platform with no code changes.
+
+Three deliberate choices in there:
+
+- **`/healthz` produces no request logs.** It runs every few seconds forever and
+  would drown everything worth reading.
+- **Stack traces on 5xx only.** Attaching a stack to a routine 404 wrote about
+  2 KB per line. Dropping it made the lines 8x smaller.
+- **4xx logs at `warn`, 5xx at `error`.** Otherwise an alert on "error count" is
+  useless, because a hundred cats mistyping an amount looks like an outage.
+
+## Signing in
+
+Send `X-Cat-Id: <uuid>`. That is **not authentication** - anyone who knows a
+cat's id can act as that cat. There is no secret, so there is nothing to verify.
+It is a demo login screen.
+
+It is written as a real Nest guard on purpose: swapping it for a verified JWT
+means changing what happens inside `canActivate` and nothing else.
+
+An unknown cat id gets the same 401 and the same wording as a malformed one. A
+404 "no such cat" would turn the endpoint into a lookup service - send a UUID,
+learn whether that customer exists.
+
 ## Layout
 
 ```

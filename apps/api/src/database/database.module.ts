@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config'
 import { TypeOrmModule } from '@nestjs/typeorm'
 
 import type { Env } from '../config/env.config'
+import { ENTITIES } from './entities'
 
 @Module({
   imports: [
@@ -20,8 +21,9 @@ import type { Env } from '../config/env.config'
         password: config.getOrThrow<string>('POSTGRES_PASSWORD'),
         database: config.getOrThrow<string>('POSTGRES_DB'),
 
-        // Pick up entity classes as feature modules register them.
-        autoLoadEntities: true,
+        // One explicit list, shared with the TypeORM command line.
+        // See the comment in entities.ts for why not autoLoadEntities.
+        entities: ENTITIES,
 
         // ---------------------------------------------------------------
         // NEVER set this to true.
@@ -46,6 +48,14 @@ import type { Env } from '../config/env.config'
 
         // Fail fast instead of hanging a request forever on a dead database.
         connectTimeoutMS: 5_000,
+
+        // TypeORM defaults to 10 retries three seconds apart - thirty seconds
+        // of a container looking alive while it is not. Three tries a second
+        // apart is enough to ride out a database that is still booting, and
+        // short enough that a genuinely wrong setting is obvious straight away.
+        retryAttempts: 3,
+        retryDelay: 1_000,
+        verboseRetryLog: true,
       }),
     }),
   ],

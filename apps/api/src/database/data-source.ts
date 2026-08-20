@@ -5,11 +5,7 @@ import { resolve } from 'node:path'
 import { config as loadEnvFile } from 'dotenv'
 import { DataSource } from 'typeorm'
 
-import { Account } from '../accounts/account.entity'
-import { Cat } from '../cats/cat.entity'
-import { IdempotencyKey } from '../idempotency/idempotency-key.entity'
-import { LedgerEntry } from '../transfers/ledger-entry.entity'
-import { Transfer } from '../transfers/transfer.entity'
+import { ENTITIES } from './entities'
 
 /**
  * A DataSource for the TypeORM command line, and for scripts like the seed.
@@ -31,7 +27,7 @@ export const AppDataSource = new DataSource({
   password: process.env.POSTGRES_PASSWORD ?? 'meowpay',
   database: process.env.POSTGRES_DB ?? 'meowpay',
 
-  entities: [Cat, Account, Transfer, LedgerEntry, IdempotencyKey],
+  entities: ENTITIES,
   migrations: [resolve(__dirname, 'migrations/*.{ts,js}')],
   migrationsTableName: 'migrations',
 

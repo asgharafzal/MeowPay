@@ -1,7 +1,11 @@
 import { Module } from '@nestjs/common'
+import { APP_FILTER } from '@nestjs/core'
 import { ConfigModule } from '@nestjs/config'
 
+import { AuthModule } from './auth/auth.module'
 import { validateEnv } from './config/env.config'
+import { AllExceptionsFilter } from './common/errors/all-exceptions.filter'
+import { LoggingModule } from './common/logging/logger.module'
 import { DatabaseModule } from './database/database.module'
 import { HealthModule } from './health/health.module'
 
@@ -15,8 +19,16 @@ import { HealthModule } from './health/health.module'
       validate: validateEnv,
       cache: true,
     }),
+    LoggingModule,
     DatabaseModule,
+    AuthModule,
     HealthModule,
+  ],
+  providers: [
+    // Registered here rather than with app.useGlobalFilters() in main.ts,
+    // because this way Nest injects the logger into it. A filter that cannot
+    // log is a filter that swallows the reason for every 500.
+    { provide: APP_FILTER, useClass: AllExceptionsFilter },
   ],
 })
 export class AppModule {}

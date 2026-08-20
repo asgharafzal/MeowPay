@@ -1,6 +1,10 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    // Only src/ is compiled to dist/, so dist/main.js stays at the top and
+    // does not become dist/src/main.js.
+    "rootDir": "./src",
+
     // Keep the incremental build cache INSIDE dist/.
     //
     // `nest build` deletes dist/ before every build. With the cache sitting
@@ -13,5 +17,6 @@
     // deleted together, so they can never disagree.
     "tsBuildInfoFile": "./dist/.tsbuildinfo"
   },
+  "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "test", "**/*.spec.ts", "**/*.e2e-spec.ts"]
 }

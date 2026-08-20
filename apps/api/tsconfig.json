@@ -1,7 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "./src",
+    // No `rootDir` here on purpose. This config covers both src/ and test/,
+    // and a rootDir of ./src would reject every file under test/.
+    // The build config below sets rootDir, because that is the one that emits.
     "outDir": "./dist",
     "baseUrl": "./",
     "types": ["node", "jest"]
