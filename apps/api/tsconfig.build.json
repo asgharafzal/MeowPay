@@ -1,4 +1,17 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Keep the incremental build cache INSIDE dist/.
+    //
+    // `nest build` deletes dist/ before every build. With the cache sitting
+    // outside dist/, TypeScript still believed unchanged files were already
+    // emitted - so they were never written back, and the build quietly
+    // produced a dist/ with files missing. It only failed at `node dist/main.js`
+    // with "Cannot find module ./config/env.config".
+    //
+    // Storing the cache with the output it describes means the two are always
+    // deleted together, so they can never disagree.
+    "tsBuildInfoFile": "./dist/.tsbuildinfo"
+  },
   "exclude": ["node_modules", "dist", "test", "**/*.spec.ts", "**/*.e2e-spec.ts"]
 }
