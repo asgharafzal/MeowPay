@@ -94,9 +94,6 @@ describe('the error contract', () => {
   let http: () => request.Agent
 
   beforeAll(async () => {
-    process.env.LOG_LEVEL = 'silent'
-    process.env.LOG_FORMAT = 'json'
-
     const moduleRef = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({

@@ -21,7 +21,13 @@ const envSchema = z.object({
   POSTGRES_DB: z.string().min(1),
 
   LOG_FORMAT: z.enum(['pretty', 'json']).default('pretty'),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('debug'),
+  // `silent` is a real pino level, meaning "write nothing". The test suite
+  // uses it. Leaving it out of this list made every integration test fail at
+  // boot - which is the env check doing exactly its job, just to a list that
+  // was missing an entry.
+  LOG_LEVEL: z
+    .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+    .default('debug'),
 })
 
 export type Env = z.infer<typeof envSchema>

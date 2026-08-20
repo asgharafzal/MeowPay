@@ -28,6 +28,26 @@ import type { ValueTransformer } from 'typeorm'
  * near" is not a guarantee. So we throw instead of rounding. A loud crash is a
  * bug report; a quiet rounding is a customer whose balance is wrong forever.
  */
+/**
+ * A bigint column, as read straight from a raw query, turned into a number.
+ *
+ * Used by the transformer below AND by the read endpoints, which use hand
+ * written SQL rather than entities. Both go through this one function, so
+ * there is exactly one place that decides what "safe" means for money.
+ */
+export function crumbsFromDatabase(value: unknown): number {
+  const parsed = Number(value)
+
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(
+      `Money column returned ${JSON.stringify(value)}, which JavaScript cannot hold exactly. ` +
+        `Serialise this value as a string instead of rounding it.`,
+    )
+  }
+
+  return parsed
+}
+
 export const bigintTransformer: ValueTransformer = {
   /** JavaScript -> database. */
   to(value: unknown): string | null {
@@ -47,15 +67,6 @@ export const bigintTransformer: ValueTransformer = {
   from(value: unknown): number | null {
     if (value === null || value === undefined) return null
 
-    const parsed = Number(value)
-
-    if (!Number.isSafeInteger(parsed)) {
-      throw new Error(
-        `Money column returned ${JSON.stringify(value)}, which JavaScript cannot hold exactly. ` +
-          `Serialise this value as a string instead of rounding it.`,
-      )
-    }
-
-    return parsed
+    return crumbsFromDatabase(value)
   },
 }

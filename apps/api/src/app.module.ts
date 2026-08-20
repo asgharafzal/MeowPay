@@ -2,7 +2,11 @@ import { Module } from '@nestjs/common'
 import { APP_FILTER } from '@nestjs/core'
 import { ConfigModule } from '@nestjs/config'
 
+import { AccountsModule } from './accounts/accounts.module'
 import { AuthModule } from './auth/auth.module'
+import { CatsModule } from './cats/cats.module'
+import { MeModule } from './me/me.module'
+import { TransfersModule } from './transfers/transfers.module'
 import { validateEnv } from './config/env.config'
 import { AllExceptionsFilter } from './common/errors/all-exceptions.filter'
 import { LoggingModule } from './common/logging/logger.module'
@@ -23,6 +27,12 @@ import { HealthModule } from './health/health.module'
     DatabaseModule,
     AuthModule,
     HealthModule,
+
+    // The business endpoints.
+    AccountsModule,
+    CatsModule,
+    TransfersModule,
+    MeModule,
   ],
   providers: [
     // Registered here rather than with app.useGlobalFilters() in main.ts,

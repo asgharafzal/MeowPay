@@ -189,11 +189,11 @@ by one word.
 
 Three fields, three jobs, kept separate on purpose:
 
-| Field | For | Changes? |
-|---|---|---|
-| `code` | programs | **never** - an app on someone's phone branches on it |
-| `message` | humans | freely - reword or translate it any time |
-| `requestId` | support | per request |
+| Field       | For      | Changes?                                             |
+| ----------- | -------- | ---------------------------------------------------- |
+| `code`      | programs | **never** - an app on someone's phone branches on it |
+| `message`   | humans   | freely - reword or translate it any time             |
+| `requestId` | support  | per request                                          |
 
 The usual mistake is having only `message`, which forces clients to write
 `if (error.message === 'Not enough treats')` - and then a wording change on our
@@ -243,8 +243,14 @@ LOG_FORMAT=json pnpm api:dev          # one JSON object per line
 ```
 
 ```json
-{"level":40,"requestId":"web_click_00042","req":{"method":"GET","url":"/v1/nope"},
- "statusCode":404,"errorCode":"ROUTE_NOT_FOUND","msg":"GET /v1/nope failed: ROUTE_NOT_FOUND"}
+{
+  "level": 40,
+  "requestId": "web_click_00042",
+  "req": { "method": "GET", "url": "/v1/nope" },
+  "statusCode": 404,
+  "errorCode": "ROUTE_NOT_FOUND",
+  "msg": "GET /v1/nope failed: ROUTE_NOT_FOUND"
+}
 ```
 
 Chase one request, or answer a question:
@@ -280,6 +286,85 @@ An unknown cat id gets the same 401 and the same wording as a malformed one. A
 404 "no such cat" would turn the endpoint into a lookup service - send a UUID,
 learn whether that customer exists.
 
+## The API so far
+
+All business endpoints live under `/v1` and need `X-Cat-Id`.
+
+| Endpoint | What it gives you |
+|---|---|
+| `GET /healthz` | 200 if the database answered, 503 if not. Not versioned. |
+| `GET /v1/cats` | Who you can send treats to. Never includes `@treasury`. |
+| `GET /v1/me/account` | Your balance, in crumbs. |
+| `GET /v1/me/transactions?limit=&cursor=` | Your history, newest first. |
+| `GET /v1/transfers/:id` | One receipt, with both sides of the double entry. |
+
+Note there is **no `accountId` parameter** anywhere. The account comes from the
+signed-in cat, so there is no version of these endpoints where changing a
+number in a URL reads somebody else's statement. A parameter you never accept
+is a check you can never forget.
+
+`GET /v1/transfers/:id` answers **404, not 403**, to a cat who was not involved.
+A 403 would confirm the transfer exists - exactly what someone guessing ids
+wants to learn - and would leak that two particular cats did business.
+
+## History reads from the ledger, not from transfers
+
+The obvious query is over `transfers`:
+
+```sql
+WHERE source_account_id = $1 OR destination_account_id = $1
+```
+
+An `OR` across two columns cannot use one index well, so Postgres scans the
+table or stitches two index scans together and sorts. Then the application has
+to work out, per row, whether this cat was the sender or the receiver, and flip
+the sign.
+
+The ledger already answers that. One row per account per movement, with the
+direction and the balance stamped on it. So the query is a single equality on
+`account_id` ordered by `id` - exactly `ix_ledger_entries_account_id_desc`.
+Measured on 100,000 rows:
+
+```
+ Limit
+   ->  Nested Loop
+         ->  Index Scan using ix_ledger_entries_account_id_desc
+               Index Cond: (account_id = '...')
+               Buffers: shared hit=4
+```
+
+**No Sort node.** Four buffer reads to find the page. That is double-entry
+paying for itself somewhere other than correctness.
+
+## Paging by cursor, not by offset
+
+`?cursor=<id of the last row you saw>` rather than `?page=3`.
+
+**Offsets get slow.** `OFFSET 100` makes Postgres walk and discard 100 rows
+before returning anything. Measured, same query, same depth:
+
+| | rows read to return 21 |
+|---|---|
+| cursor | **21** |
+| offset | **121** |
+
+At page 500 that is 10,021 rows read to show 21.
+
+**Offsets are also wrong under writes.** Between loading page 1 and page 2, new
+transfers arrive and shift everything down. Measured, with 5 transfers arriving
+mid-paging:
+
+```
+CURSOR  page1 and page2 share 0 rows  -> correct
+OFFSET  page1 and page2 share 5 rows  -> 5 shown twice, 5 skipped entirely
+```
+
+On a bank statement that is not a cosmetic bug.
+
+This works because **UUID v7 climbs with time**, so `id < cursor` means "older
+than". With random v4 ids it would be meaningless and we would need a second
+index on `created_at`.
+
 ## Layout
 
 ```
@@ -294,6 +379,9 @@ apps/
       config/        settings, checked at boot
       database/      migrations, seed, CLI data source
       health/        GET /healthz
+      me/            GET /v1/me/account, /v1/me/transactions
+    test/
+      support/       boots the real app against the real database
 packages/
   shared/            money maths + limits, used by the API and the web app
 docker-compose.yml
