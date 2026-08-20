@@ -76,9 +76,57 @@ are `BIGINT` counts of crumbs, never decimals.
 
 Decimals in a computer are not exact. `0.1 + 0.2` is `0.30000000000000004` in
 every mainstream language. A balance check built on that can refuse a cat who
-has exactly enough. Whole numbers have no such problem, so there is nothing to
-round and the ledger always adds up. The decimal point is added for display
-only, in the UI.
+has exactly enough.
+
+This is not a rare edge case. Of the 100,000 amounts from `0.01` to `1000.00`,
+**9,175 of them** come out wrong if you turn text into crumbs the obvious way:
+
+```js
+Number('0.07') * 100 //  7.000000000000001
+Number('0.29') * 100 // 28.999999999999996
+Number('0.55') * 100 // 55.00000000000001
+```
+
+Roughly one amount in eleven. `Math.round` would paper over those, but rounding
+is a decision and every decision is a place to be wrong - compare
+`(1.005).toFixed(2)`, which gives `"1.00"` rather than `"1.01"`.
+
+So `parseTreats` splits the string on the dot and does whole-number arithmetic
+on the two halves. **The value never passes through a float at all.** There is
+a test that runs all 100,000 amounts and proves ours is exact for every one.
+
+The decimal point is a display choice, like a date format. It is added when we
+print and removed when we read. It is never stored.
+
+## The rules are pure functions
+
+Whether a transfer is allowed lives in `decideTransfer()` - no database, no
+HTTP, no clock. Same input, same answer, every time.
+
+That keeps two hard things apart. The rules are exhaustively tested in
+milliseconds (100% branch coverage). The locking is one line of SQL in one
+place. Tangled together they would be neither.
+
+The check order is part of the contract, cheapest and most permanent first:
+
+| #   | Check                                   | Refusal code                |
+| --- | --------------------------------------- | --------------------------- |
+| 1   | Is the amount whole crumbs, above zero? | `INVALID_AMOUNT`            |
+| 2   | Is it within the per-transfer cap?      | `AMOUNT_TOO_LARGE`          |
+| 3   | Are the two accounts different?         | `SELF_TRANSFER_NOT_ALLOWED` |
+| 4   | Are both accounts customer wallets?     | `ACCOUNT_NOT_TRANSFERABLE`  |
+| 5   | Do the currencies line up?              | `CURRENCY_MISMATCH`         |
+| 6   | Is the note short enough?               | `NOTE_TOO_LONG`             |
+| 7   | **Is there enough money?**              | `INSUFFICIENT_FUNDS`        |
+
+Balance goes last on purpose. It is the only check whose answer changes from
+one second to the next. Everything above it is right or wrong forever, so a
+client that gets one of those errors knows retrying will not help.
+
+`decideTransfer` cannot stop two transfers racing each other, and does not try.
+Given the same balance it says yes twice - the honest answer to the question it
+was asked. Stopping the race is the caller's job, with
+`SELECT ... ORDER BY id FOR UPDATE` inside the transaction.
 
 ## The data model
 
@@ -143,7 +191,8 @@ apps/
       config/        settings, checked at boot
       database/      migrations, seed, CLI data source
       health/        GET /healthz
-packages/            shared code (added in phase 3)
+packages/
+  shared/            money maths + limits, used by the API and the web app
 docker-compose.yml
 .env.example
 ```

@@ -26,4 +26,16 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // Test files only. Jest's matcher helpers (expect.any, expect.objectContaining)
+    // are typed as `any` by design, so the type-checked "unsafe" rules fire on
+    // every use. Relaxing them here keeps them strict everywhere that ships.
+    files: ['**/*.spec.ts', '**/*.e2e-spec.ts'],
+    rules: {
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+    },
+  },
 )
