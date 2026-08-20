@@ -1,8 +1,11 @@
-import { Body, Controller, Get, HttpCode, Param, Post, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Param, Post, Res, UseGuards } from '@nestjs/common'
+import type { Response } from 'express'
 import type { TransferResponse } from '@meowpay/shared'
 import { CatAuthGuard } from '../auth/cat-auth.guard'
 import { CurrentCat } from '../auth/current-cat.decorator'
 import type { Cat } from '../cats/cat.entity'
+import { IdempotencyKey } from '../idempotency/idempotency-key.decorator'
+import { IdempotencyService } from '../idempotency/idempotency.service'
 import { transferIdSchema } from '../common/validation/schemas'
 import { ZodValidationPipe } from '../common/validation/zod-validation.pipe'
 import { createTransferSchema, type CreateTransferBody } from './transfer.dto'
@@ -15,6 +18,7 @@ export class TransfersController {
   constructor(
     private readonly transfers: TransfersReadService,
     private readonly execution: TransferExecutionService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /**
@@ -30,18 +34,45 @@ export class TransfersController {
    * a lie" is not a property money software may have.
    */
   @Post()
-  @HttpCode(201)
   async create(
     @CurrentCat() cat: Cat,
+    @IdempotencyKey() key: string,
     @Body(new ZodValidationPipe(createTransferSchema)) body: CreateTransferBody,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<TransferResponse> {
-    return this.execution.execute({
+    const command = {
       senderCatId: cat.id,
       toHandle: body.toHandle,
       amountMinor: body.amountMinor,
       currency: body.currency,
       note: body.note,
+    }
+
+    // Hash what the request MEANS, not the bytes it arrived as - so the same
+    // payment typed with keys in a different order, or with `currency` left to
+    // its default, still counts as the same request.
+    const requestHash = this.idempotency.hashRequest({
+      toHandle: command.toHandle,
+      amountMinor: command.amountMinor,
+      currency: command.currency,
+      note: command.note,
     })
+
+    const outcome = await this.execution.execute(command, {
+      catId: cat.id,
+      key,
+      requestHash,
+    })
+
+    // The same status the first attempt got. A retry should be
+    // indistinguishable from the original, except for this header - which
+    // exists so a client or a test can tell that no new money moved.
+    res.status(outcome.status)
+    if (outcome.replayed) {
+      res.setHeader('Idempotent-Replay', 'true')
+    }
+
+    return outcome.body
   }
 
   /**

@@ -34,8 +34,14 @@ describe('POST /v1/transfers', () => {
     await ctx.close()
   })
 
-  const send = (catId: string, body: Record<string, unknown>) =>
-    ctx.http().post('/v1/transfers').set('X-Cat-Id', catId).send(body)
+  // Every POST /v1/transfers needs an Idempotency-Key. These tests each want a
+  // fresh payment, so each call gets a fresh key. The idempotency behaviour
+  // itself is tested in idempotency.e2e-spec.ts.
+  let keyCounter = 0
+  const freshKey = () => `test-key-${(keyCounter += 1).toString().padStart(8, '0')}`
+
+  const send = (catId: string, body: Record<string, unknown>, key = freshKey()) =>
+    ctx.http().post('/v1/transfers').set('X-Cat-Id', catId).set('Idempotency-Key', key).send(body)
 
   const balanceOf = async (catId: string): Promise<number> => {
     const response = await ctx.http().get('/v1/me/account').set('X-Cat-Id', catId).expect(200)
@@ -148,18 +154,40 @@ describe('POST /v1/transfers', () => {
       expect(response.body.code).toBe('INSUFFICIENT_FUNDS')
     })
 
-    it('writes NOTHING when it refuses', async () => {
-      // The failure that matters most. A transfer row with no ledger entries,
-      // or a debit with no matching credit, is money quietly destroyed.
-      const transfersBefore = await countRows('transfers')
+    it('moves no money at all when it refuses', async () => {
+      // The failure that matters most. A debit with no matching credit is
+      // money quietly destroyed.
       const ledgerBefore = await countRows('ledger_entries')
 
       await send(whiskers, { toHandle: '@mittens', amountMinor: 999_999 }).expect(409)
 
-      expect(await countRows('transfers')).toBe(transfersBefore)
       expect(await countRows('ledger_entries')).toBe(ledgerBefore)
       expect(await balanceOf(whiskers)).toBe(50_000)
       expect(await balanceOf(mittens)).toBe(25_000)
+    })
+
+    it('records the attempt as a FAILED transfer with no ledger entries', async () => {
+      // A refused transfer is written down - in its own transaction, after the
+      // money transaction has rolled back - so the sender sees the attempt in
+      // their history instead of wondering whether it silently went through.
+      //
+      // It has zero ledger entries, because no money moved. That is the line
+      // between "we tried" and "it happened".
+      await send(whiskers, { toHandle: '@mittens', amountMinor: 777_777 }).expect(409)
+
+      const rows = (await ctx.dataSource.query(`
+        SELECT t.status, t.failure_code, t.amount_minor,
+               (SELECT count(*)::int FROM ledger_entries WHERE transfer_id = t.id) AS legs
+        FROM transfers t
+        WHERE t.amount_minor = 777777
+      `)) as Array<{ status: string; failure_code: string; legs: number }>
+
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        status: 'FAILED',
+        failure_code: 'INSUFFICIENT_FUNDS',
+        legs: 0,
+      })
     })
 
     it('refuses sending to yourself', async () => {
@@ -210,6 +238,7 @@ describe('POST /v1/transfers', () => {
       const response = await ctx
         .http()
         .post('/v1/transfers')
+        .set('Idempotency-Key', freshKey())
         .send({ toHandle: '@mittens', amountMinor: 100 })
 
       expect(response.status).toBe(401)
@@ -263,15 +292,34 @@ describe('POST /v1/transfers', () => {
       expect(await balanceOf(luna)).toBe(AFFORDABLE * AMOUNT)
     })
 
-    it('writes exactly two ledger entries per successful transfer', async () => {
+    it('gives every COMPLETED transfer exactly two ledger entries, and every FAILED one none', async () => {
       const rows = (await ctx.dataSource.query(`
-        SELECT count(*)::int AS bad
+        SELECT
+          count(*) FILTER (
+            WHERE t.status = 'COMPLETED'
+              AND (SELECT count(*) FROM ledger_entries WHERE transfer_id = t.id) <> 2
+          )::int AS completed_with_wrong_legs,
+          count(*) FILTER (
+            WHERE t.status = 'FAILED'
+              AND (SELECT count(*) FROM ledger_entries WHERE transfer_id = t.id) <> 0
+          )::int AS failed_that_moved_money,
+          count(*) FILTER (WHERE t.status = 'COMPLETED')::int AS completed,
+          count(*) FILTER (WHERE t.status = 'FAILED')::int    AS failed
         FROM transfers t
         WHERE t.note LIKE 'race %'
-          AND (SELECT count(*) FROM ledger_entries WHERE transfer_id = t.id) <> 2
-      `)) as Array<{ bad: number }>
+      `)) as Array<{
+        completed_with_wrong_legs: number
+        failed_that_moved_money: number
+        completed: number
+        failed: number
+      }>
 
-      expect(rows[0]!.bad).toBe(0)
+      expect(rows[0]).toMatchObject({
+        completed_with_wrong_legs: 0,
+        failed_that_moved_money: 0,
+        completed: AFFORDABLE,
+        failed: ATTEMPTS - AFFORDABLE,
+      })
     })
 
     it('leaves every balance matching its ledger', async () => {

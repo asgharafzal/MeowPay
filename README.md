@@ -395,6 +395,98 @@ service compares the real numbers with the predicted ones and rolls the whole
 thing back if they differ. If the database disagrees, the lock did not hold -
 and everything downstream, including `balance_after` on the ledger, is a lie.
 
+## Retrying never pays twice
+
+A cat taps Send. The money moves. The reply is lost in a tunnel. The phone
+shows an error. The cat taps Send again.
+
+Without a key that is two transfers. So `POST /v1/transfers` **requires** an
+`Idempotency-Key` header - required, not optional, because optional would mean
+the safe path is the one a client has to remember to opt into.
+
+| Situation | What happens |
+|---|---|
+| New key | Do the work. Store the answer. |
+| Same key, same request | Return the **stored** answer. Move no money. |
+| Same key, **different** request | `409 IDEMPOTENCY_KEY_CONFLICT` |
+
+A replay is byte-for-byte the original answer, with the original status, plus
+one header: `Idempotent-Replay: true`.
+
+### The stored hash is what makes the third row possible
+
+Each key is stored with a SHA-256 of the request. Without it, a client that
+reuses a key for a genuinely different payment gets the first payment's receipt
+and believes the second one happened.
+
+The hash is of the **normalised** request, not the raw bytes, so these two count
+as the same request - because they are:
+
+```json
+{ "toHandle": "@mittens", "amountMinor": 100 }
+{ "amountMinor": 100, "toHandle": "@mittens", "currency": "TREAT" }
+```
+
+Keys are scoped per cat - `PRIMARY KEY (cat_id, key)` - so one customer picking
+`"1"` cannot collide with another customer's `"1"`.
+
+### The key is saved inside the money transaction
+
+Not before it, not after it. If the commit fails, the key is not saved either,
+so a retry does real work rather than replaying an answer to something that
+never happened.
+
+### Refusals are remembered too
+
+This is the part most implementations skip.
+
+When a transfer is refused, the whole transaction rolls back - including
+anything we tried to record about it. So the refusal is written afterwards, in a
+second transaction: a `FAILED` transfer row with **zero** ledger entries, and
+the key with the refusal as its answer.
+
+That means:
+
+```
+send 900.00, have 500.00   -> 409 INSUFFICIENT_FUNDS
+retry, same key            -> 409 INSUFFICIENT_FUNDS
+money arrives (now 750.00)
+retry, same key            -> 409 INSUFFICIENT_FUNDS     <- still
+```
+
+Without the stored refusal, that last retry would quietly succeed - and a cat
+who saw "not enough treats" and gave up would find the money gone later.
+**"Same key, same answer" has to hold for no as well as for yes.**
+
+A replayed refusal is re-thrown through the normal exception filter, so it is
+identical in shape to a fresh one and carries the request id of the request
+reading it now - which is the one support will search for.
+
+### Two of the same request at the same instant
+
+Ten identical requests, one key, all in flight together, all past the "have I
+seen this?" check before any of them commits:
+
+```
+  statuses      : {201: 10}
+  distinct ids  : 1
+  did the work  : 1
+  replayed      : 9
+```
+
+One transfer row, two ledger entries, money moved once. The nine that lost the
+race hit `PRIMARY KEY (cat_id, key)`, rolled back, and read the winner's answer.
+
+### Keys expire; transfers do not
+
+```sql
+DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours';
+```
+
+24 hours is Stripe's window. That difference in lifetime is the main reason
+this is its own table rather than a column on `transfers` - here we can delete
+freely, and there we must never delete at all.
+
 ## History reads from the ledger, not from transfers
 
 The obvious query is over `transfers`:

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common'
-import type { TransferResponse } from '@meowpay/shared'
+import type { ApiErrorCode, TransferResponse } from '@meowpay/shared'
 import { InjectDataSource } from '@nestjs/typeorm'
 import { PinoLogger } from 'nestjs-pino'
 import type { EntityManager } from 'typeorm'
@@ -10,7 +10,49 @@ import { crumbsFromDatabase } from '../common/database/bigint.transformer'
 import { exactlyOneRow, returnedRows } from '../common/database/query-result'
 import { retryOnLockConflict } from '../common/database/retry'
 import { AppError } from '../common/errors/app-error'
-import { type AccountSnapshot, decideTransfer } from './transfer-rules'
+import {
+  IdempotencyService,
+  isDuplicateKeyError,
+  type StoredResponse,
+} from '../idempotency/idempotency.service'
+import { type AccountSnapshot, decideTransfer, type TransferRefusalCode } from './transfer-rules'
+
+/** Who is retrying what. Every POST /v1/transfers carries one. */
+export interface IdempotencyContext {
+  catId: string
+  key: string
+  requestHash: string
+}
+
+export interface TransferOutcome {
+  status: number
+  body: TransferResponse
+  /** True when this answer came from the key table rather than from work. */
+  replayed: boolean
+}
+
+/**
+ * A refusal that happened AFTER both accounts were found and locked.
+ *
+ * It carries the account ids because the refusal still has to be written down,
+ * in its own transaction, once the money transaction has rolled back. Without
+ * these we would know a transfer failed but not between whom.
+ */
+class TransferRefusedError extends Error {
+  constructor(
+    readonly code: TransferRefusalCode,
+    message: string,
+    readonly sourceAccountId: string,
+    readonly destinationAccountId: string,
+  ) {
+    super(message)
+    this.name = 'TransferRefusedError'
+  }
+
+  toAppError(): AppError {
+    return new AppError(this.code, this.message)
+  }
+}
 
 export interface TransferCommand {
   senderCatId: string
@@ -47,6 +89,7 @@ const LOCK_TIMEOUT = '3s'
 export class TransferExecutionService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly idempotency: IdempotencyService,
     private readonly logger: PinoLogger,
   ) {}
 
@@ -67,34 +110,199 @@ export class TransferExecutionService {
    *       (6) write the two ledger entries
    *     COMMIT   <- we answer the caller only after this returns
    */
-  async execute(command: TransferCommand): Promise<TransferResponse> {
+  async execute(
+    command: TransferCommand,
+    idempotency: IdempotencyContext,
+  ): Promise<TransferOutcome> {
     const startedAt = process.hrtime.bigint()
 
-    const transfer = await retryOnLockConflict(
-      () =>
-        this.dataSource.transaction('READ COMMITTED', (manager) =>
-          this.executeInTransaction(manager, command),
-        ),
-      {
-        onRetry: (attempt) => {
-          this.logger.warn({ attempt, toHandle: command.toHandle }, 'retrying after lock conflict')
+    try {
+      const outcome = await retryOnLockConflict(
+        () =>
+          this.dataSource.transaction('READ COMMITTED', (manager) =>
+            this.attempt(manager, command, idempotency),
+          ),
+        {
+          onRetry: (attempt) => {
+            this.logger.warn(
+              { attempt, toHandle: command.toHandle },
+              'retrying after lock conflict',
+            )
+          },
         },
-      },
+      )
+
+      this.logger.info(
+        {
+          transferId: outcome.body.id,
+          amountMinor: outcome.body.amountMinor,
+          currency: outcome.body.currency,
+          fromHandle: outcome.body.from.handle,
+          toHandle: outcome.body.to.handle,
+          idempotencyKey: idempotency.key,
+          replayed: outcome.replayed,
+          durationMs: Number(process.hrtime.bigint() - startedAt) / 1_000_000,
+        },
+        outcome.replayed ? 'transfer replayed from idempotency key' : 'transfer completed',
+      )
+
+      return outcome
+    } catch (error) {
+      // Two requests carrying the same key arrived close enough together that
+      // both got past the "have I seen this?" check. Only one could insert the
+      // key row; this is the other one. Its work has rolled back, and the
+      // winner's answer is now committed - so read it and return that.
+      if (isDuplicateKeyError(error)) {
+        this.logger.warn({ idempotencyKey: idempotency.key }, 'lost an idempotency key race')
+        return this.replayAfterLosingRace(idempotency)
+      }
+
+      // A refusal. The money transaction is gone, so the refusal is written
+      // down separately - see recordRefusal.
+      if (error instanceof TransferRefusedError) {
+        await this.recordRefusal(error, command, idempotency)
+        throw error.toAppError()
+      }
+
+      throw error
+    }
+  }
+
+  /**
+   * One attempt, inside one transaction.
+   *
+   * The key is checked FIRST, before any money moves. Relying only on the
+   * unique constraint at the end would be wrong: a retry that arrives after
+   * the sender has spent the rest of their balance would fail with
+   * INSUFFICIENT_FUNDS on the way to that constraint, and the caller would get
+   * a refusal for a transfer that had already succeeded.
+   */
+  private async attempt(
+    manager: EntityManager,
+    command: TransferCommand,
+    idempotency: IdempotencyContext,
+  ): Promise<TransferOutcome> {
+    const seenBefore = await this.idempotency.find(manager, idempotency.catId, idempotency.key)
+
+    if (seenBefore) {
+      // Same key, different request.
+      //
+      // This is a client bug, and both possible answers are worse than
+      // refusing. Returning the first transfer's receipt tells them a payment
+      // succeeded that never happened. Doing the new transfer defeats the
+      // whole point of the key. So: say no, loudly, and let them fix it.
+      if (seenBefore.requestHash !== idempotency.requestHash) {
+        throw new AppError(
+          'IDEMPOTENCY_KEY_CONFLICT',
+          'That Idempotency-Key was already used for a different request. ' +
+            'Use a new key for a new payment.',
+        )
+      }
+
+      return replayStored(seenBefore)
+    }
+
+    const response = await this.executeInTransaction(manager, command)
+
+    // Saved inside the SAME transaction that moved the money. If the commit
+    // fails, the key is not saved either - so a retry does real work rather
+    // than replaying an answer to something that never happened.
+    await this.idempotency.save(manager, {
+      catId: idempotency.catId,
+      key: idempotency.key,
+      requestHash: idempotency.requestHash,
+      transferId: response.id,
+      status: 201,
+      body: response as unknown as Record<string, unknown>,
+    })
+
+    return { status: 201, body: response, replayed: false }
+  }
+
+  /** Read the winner's stored answer, in a fresh transaction. */
+  private async replayAfterLosingRace(idempotency: IdempotencyContext): Promise<TransferOutcome> {
+    const stored = await this.dataSource.transaction((manager) =>
+      this.idempotency.find(manager, idempotency.catId, idempotency.key),
     )
 
-    this.logger.info(
-      {
-        transferId: transfer.id,
-        amountMinor: transfer.amountMinor,
-        currency: transfer.currency,
-        fromHandle: transfer.from.handle,
-        toHandle: transfer.to.handle,
-        durationMs: Number(process.hrtime.bigint() - startedAt) / 1_000_000,
-      },
-      'transfer completed',
-    )
+    if (!stored) {
+      // Only reachable if the winning row vanished between the constraint
+      // firing and this read, which nothing in the system does.
+      throw new AppError('TRANSFER_CONFLICT', 'That request is still being processed. Try again.')
+    }
 
-    return transfer
+    return replayStored(stored)
+  }
+
+  /**
+   * Write down a refusal, in its own transaction.
+   *
+   * This is the part most implementations skip, and it is why the key table
+   * exists separately from `transfers` in the first place.
+   *
+   * When a transfer is refused, the whole transaction rolls back - including
+   * anything we tried to record about the refusal. So the record has to be
+   * written afterwards, in a second transaction. It stores two things:
+   *
+   *   - a FAILED transfer row, so the sender can see the attempt in their
+   *     history rather than wondering whether it silently went through
+   *   - the idempotency key with the refusal as its answer, so a retry with
+   *     the same key gets the same refusal instead of quietly succeeding on a
+   *     later attempt when money has arrived
+   *
+   * That second point is the important one. "Same key, same answer" has to
+   * hold for no as well as for yes.
+   *
+   * If writing the record itself fails, we swallow it and log. The caller is
+   * already being told no; turning a correct refusal into a 500 because our
+   * bookkeeping hiccuped would be a worse answer.
+   */
+  private async recordRefusal(
+    refusal: TransferRefusedError,
+    command: TransferCommand,
+    idempotency: IdempotencyContext,
+  ): Promise<void> {
+    try {
+      await this.dataSource.transaction('READ COMMITTED', async (manager) => {
+        const failed = exactlyOneRow<{ id: string }>(
+          await manager.query(
+            `INSERT INTO transfers
+               (source_account_id, destination_account_id, amount_minor, currency,
+                status, failure_code, note)
+             VALUES ($1, $2, $3, $4, 'FAILED', $5, $6)
+             RETURNING id`,
+            [
+              refusal.sourceAccountId,
+              refusal.destinationAccountId,
+              command.amountMinor,
+              command.currency,
+              refusal.code,
+              command.note,
+            ],
+          ),
+          'record failed transfer',
+        )
+
+        await this.idempotency.save(manager, {
+          catId: idempotency.catId,
+          key: idempotency.key,
+          requestHash: idempotency.requestHash,
+          transferId: failed.id,
+          status: new AppError(refusal.code, refusal.message).status,
+          // No requestId here on purpose. It is added when the answer is
+          // rendered, so every response carries the id of the request that
+          // received it - which is the one support will look for.
+          body: { code: refusal.code, message: refusal.message },
+        })
+      })
+    } catch (error) {
+      if (isDuplicateKeyError(error)) return
+
+      this.logger.error(
+        { err: error, idempotencyKey: idempotency.key, refusalCode: refusal.code },
+        'could not record a refused transfer',
+      )
+    }
   }
 
   private async executeInTransaction(
@@ -125,10 +333,15 @@ export class TransferExecutionService {
     })
 
     if (!decision.allowed) {
-      // Phase 7 will also record a FAILED transfer row here, in its own
-      // transaction, so a retry with the same idempotency key gets the same
-      // answer. For now the refusal is simply returned.
-      throw new AppError(decision.refusal.code, decision.refusal.message)
+      // Thrown as a TransferRefusedError, not an AppError, so the caller knows
+      // it happened after both accounts were locked - and therefore that it
+      // can be written down as a FAILED transfer between two known accounts.
+      throw new TransferRefusedError(
+        decision.refusal.code,
+        decision.refusal.message,
+        source.id,
+        destination.id,
+      )
     }
 
     // ---------------------------------------------------------------------
@@ -402,6 +615,30 @@ export class TransferExecutionService {
       sourceRow,
       destinationRow,
     }
+  }
+}
+
+/**
+ * Turn a stored answer back into a response.
+ *
+ * A stored refusal is re-thrown as an AppError rather than returned as a body,
+ * so it goes through the same exception filter as a fresh one. That keeps a
+ * replayed error identical in shape to an original error, and gives it the
+ * request id of the request that is reading it now.
+ */
+function replayStored(stored: StoredResponse): TransferOutcome {
+  if (stored.status >= 400) {
+    const body = stored.body as { code?: string; message?: string }
+    throw new AppError(
+      (body.code ?? 'TRANSFER_CONFLICT') as ApiErrorCode,
+      body.message ?? 'That request was refused.',
+    )
+  }
+
+  return {
+    status: stored.status,
+    body: stored.body as unknown as TransferResponse,
+    replayed: true,
   }
 }
 
