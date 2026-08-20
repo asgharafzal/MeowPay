@@ -1,0 +1,28 @@
+{
+  "name": "meowpay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MeowPay - one cat sends treats to another. A thin, correct vertical slice.",
+  "engines": {
+    "node": ">=20.11.0",
+    "pnpm": ">=9"
+  },
+  "packageManager": "pnpm@11.8.0",
+  "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down -v && docker compose up -d --wait",
+    "db:psql": "docker compose exec db psql -U meowpay -d meowpay",
+    "api:dev": "pnpm --filter @meowpay/api dev",
+    "api:build": "pnpm --filter @meowpay/api build",
+    "api:test": "pnpm --filter @meowpay/api test",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,md,yml,yaml}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md,yml,yaml}\""
+  },
+  "devDependencies": {
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3"
+  }
+}

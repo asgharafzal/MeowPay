@@ -1,0 +1,36 @@
+# MeowPay local database.
+#
+#   docker compose up -d      start it
+#   docker compose down       stop it (data is kept)
+#   docker compose down -v    stop it and wipe the data
+#
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: meowpay-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-meowpay}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-meowpay}
+      POSTGRES_DB: ${POSTGRES_DB:-meowpay}
+    ports:
+      # Host port 5434, because 5432 and 5433 are often already taken
+      # by a Postgres installed directly on the machine.
+      - '${POSTGRES_PORT:-5434}:5432'
+    volumes:
+      # Postgres 18 keeps its data in /var/lib/postgresql/18/docker and
+      # declares the volume one level up, at /var/lib/postgresql.
+      # Older guides say /var/lib/postgresql/data - that path is wrong for 18
+      # and would leave you with a database that resets on every restart.
+      - meowpay-pgdata:/var/lib/postgresql
+    healthcheck:
+      # "Is the database ready to accept queries?" - not just "is the process alive".
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-meowpay} -d ${POSTGRES_DB:-meowpay}']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  meowpay-pgdata:
+    name: meowpay-pgdata

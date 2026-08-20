@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    // NestJS runs on CommonJS. The web app overrides this in its own tsconfig.
+    "module": "commonjs",
+    "moduleResolution": "node",
+
+    "declaration": true,
+    "sourceMap": true,
+    "incremental": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+
+    // NestJS needs these two for its decorators.
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+
+    // Strict on purpose. This is money code - we want the compiler shouting
+    // about a possible undefined long before a cat notices a wrong balance.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "exactOptionalPropertyTypes": false
+  }
+}
