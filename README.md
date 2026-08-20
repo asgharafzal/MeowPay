@@ -290,13 +290,13 @@ learn whether that customer exists.
 
 All business endpoints live under `/v1` and need `X-Cat-Id`.
 
-| Endpoint | What it gives you |
-|---|---|
-| `GET /healthz` | 200 if the database answered, 503 if not. Not versioned. |
-| `GET /v1/cats` | Who you can send treats to. Never includes `@treasury`. |
-| `GET /v1/me/account` | Your balance, in crumbs. |
-| `GET /v1/me/transactions?limit=&cursor=` | Your history, newest first. |
-| `GET /v1/transfers/:id` | One receipt, with both sides of the double entry. |
+| Endpoint                                 | What it gives you                                        |
+| ---------------------------------------- | -------------------------------------------------------- |
+| `GET /healthz`                           | 200 if the database answered, 503 if not. Not versioned. |
+| `GET /v1/cats`                           | Who you can send treats to. Never includes `@treasury`.  |
+| `GET /v1/me/account`                     | Your balance, in crumbs.                                 |
+| `GET /v1/me/transactions?limit=&cursor=` | Your history, newest first.                              |
+| `GET /v1/transfers/:id`                  | One receipt, with both sides of the double entry.        |
 
 Note there is **no `accountId` parameter** anywhere. The account comes from the
 signed-in cat, so there is no version of these endpoints where changing a
@@ -306,6 +306,94 @@ is a check you can never forget.
 `GET /v1/transfers/:id` answers **404, not 403**, to a cat who was not involved.
 A 403 would confirm the transfer exists - exactly what someone guessing ids
 wants to learn - and would leak that two particular cats did business.
+
+## How a transfer runs
+
+Everything happens inside **one** database transaction. Either all of it lands
+or none of it does - there is no state of the world where money left one wallet
+and never arrived in the other.
+
+```
+BEGIN (READ COMMITTED)
+  SET LOCAL lock_timeout = '3s'
+  1. resolve both account ids      two indexed lookups
+  2. SELECT ... WHERE id = ANY($1) ORDER BY a.id FOR UPDATE OF a
+  3. ask the rules (pure, from phase 3)
+  4. INSERT INTO transfers
+  5. UPDATE both balances, RETURNING the new values
+  6. INSERT both ledger entries, in one statement
+COMMIT              <- we answer the caller only after this returns
+```
+
+We reply **after** the commit. Telling a cat "sent" before the commit returns
+would sometimes be a lie, and "sometimes a lie" is not a property money software
+may have.
+
+### The lock, and why it is ordered
+
+`READ COMMITTED` lets two transactions read the same balance at the same moment.
+That is the **lost update** bug:
+
+```
+Whiskers has 1000.
+A reads 1000.            B reads 1000.
+A: "600 <= 1000, fine."  B: "600 <= 1000, fine."
+A writes 400.            B writes 400.
+1200 treats left an account that held 1000.
+```
+
+`FOR UPDATE` makes the second transaction wait at the door. When it gets in, it
+reads the real 400 and correctly refuses.
+
+`ORDER BY a.id` is the other half, and it is not decoration. Without it, two
+transfers in opposite directions wait on each other forever. That is not
+theoretical - two psql sessions locking in request order produce this every
+time:
+
+```
+ERROR:  deadlock detected
+DETAIL: Process 10714 waits for ShareLock on transaction 1182; blocked by 10715.
+        Process 10715 waits for ShareLock on transaction 1181; blocked by 10714.
+```
+
+With the ordering, every transaction takes locks in the same global order, so no
+cycle can form. The plan shows the mechanism:
+
+```
+ LockRows                                        <- locks taken here...
+   ->  Index Scan using accounts_pkey            <- ...in primary-key order
+```
+
+**Measured: 200 transfers running in both directions at once produced 0
+deadlocks.**
+
+### Two queries, not one
+
+The obvious single query is a trap:
+
+```sql
+WHERE a.currency = $1 AND (a.cat_id = $2 OR c.handle = $3)
+```
+
+The `OR` spans two tables, so Postgres can use neither index. On 50,004
+accounts:
+
+```
+Seq Scan on accounts  (actual rows=50005)
+Rows Removed by Join Filter: 50003
+Buffers: shared hit=1091
+```
+
+A full table scan on **every single transfer**, to find two rows. Resolving the
+ids first with two plain index lookups, then locking by primary key, costs
+**24 buffers instead of 1091** - 45x less work on the hottest path in the system.
+
+### A rule that is checked, not assumed
+
+The pure rules predict both new balances. After the `UPDATE ... RETURNING`, the
+service compares the real numbers with the predicted ones and rolls the whole
+thing back if they differ. If the database disagrees, the lock did not hold -
+and everything downstream, including `balance_after` on the ledger, is a lie.
 
 ## History reads from the ledger, not from transfers
 
@@ -343,10 +431,10 @@ paying for itself somewhere other than correctness.
 **Offsets get slow.** `OFFSET 100` makes Postgres walk and discard 100 rows
 before returning anything. Measured, same query, same depth:
 
-| | rows read to return 21 |
-|---|---|
-| cursor | **21** |
-| offset | **121** |
+|        | rows read to return 21 |
+| ------ | ---------------------- |
+| cursor | **21**                 |
+| offset | **121**                |
 
 At page 500 that is 10,021 rows read to show 21.
 

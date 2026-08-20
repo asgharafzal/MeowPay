@@ -41,11 +41,28 @@ export async function createTestApp(): Promise<TestContext> {
 
   await app.init()
 
+  // Open a real port, once.
+  //
+  // Without this, supertest manages the listener itself: `request(server)`
+  // sees a server that is not listening, calls `server.listen(0)`, and closes
+  // it again when that one request finishes. With twenty concurrent requests,
+  // the first to finish tears the socket down under the other nineteen -
+  // which shows up as `read ECONNRESET`.
+  //
+  // The nasty part is what happens on the server. The client has gone, but the
+  // handler keeps running, so a transfer transaction is still committing after
+  // the test has moved on - and the next test's TRUNCATE deadlocks against it.
+  // A whole afternoon of "flaky database deadlocks" that were never about the
+  // database.
+  await app.listen(0)
+
   const dataSource = app.get<DataSource>(getDataSourceToken())
 
   const context: Partial<TestContext> = {
     app,
     dataSource,
+    // One agent against the already-listening server, so supertest never
+    // starts or stops it.
     http: () => request(app.getHttpServer() as Parameters<typeof request>[0]),
     reseed: async () => {
       context.seeded = await seedDemoData(dataSource)
