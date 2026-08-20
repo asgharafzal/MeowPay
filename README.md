@@ -395,6 +395,72 @@ service compares the real numbers with the predicted ones and rolls the whole
 thing back if they differ. If the database disagrees, the lock did not hold -
 and everything downstream, including `balance_after` on the ledger, is a lie.
 
+## Checking the books
+
+```bash
+pnpm db:reconcile
+```
+
+```
+  MeowPay reconciliation
+  ------------------------------------------------------------------------
+  PASS  balance matches the ledger
+  PASS  the books balance
+  PASS  every completed transfer has two legs
+  PASS  no failed transfer moved money
+  PASS  legs match their transfer
+  PASS  the running balance is honest
+  PASS  no customer is overdrawn
+  PASS  only the issuer is negative
+  PASS  every idempotency key points at a real answer
+  ------------------------------------------------------------------------
+  cats: 5   accounts: 5   transfers: 31   ledger_entries: 62   idempotency_keys: 0
+
+  All 9 checks passed. The books are sound.
+```
+
+Nine rules that must be true about MeowPay's money no matter what happened
+before. Each is a query that returns the rows that are **wrong**, so an empty
+result is a pass - and a failure says which account, which transfer, and by how
+much, rather than just "something is broken".
+
+It exits non-zero on failure, so it drops into CI or a nightly job with no extra
+code. It exists as a command, not only as a test, so a reviewer can run it
+against a database we have never seen - after clicking around the web app, after
+a crash, after anything.
+
+Banks do this nightly and call it reconciliation.
+
+### Two of these deserve a closer look
+
+**"the running balance is honest"** replays the entire ledger with a window
+function and checks every stamped `balance_after` against it. If those ever
+disagree, every statement line is wrong and no single transaction can be audited
+without replaying all of history.
+
+**"only the issuer is negative"** checks that the treasury's negative balance is
+exactly the treats everyone else holds. That number *is* the money in the world;
+if it drifts, treats exist that nobody issued.
+
+### The checks have been shown to catch things
+
+A reconciliation query that can never fail is worse than none - it is a green
+light that means nothing. So there are eight tests that deliberately corrupt the
+database and assert the right check fires. One tampered ledger row lights up
+four of them:
+
+```
+  FAIL  balance matches the ledger
+  FAIL  the books balance
+  FAIL  legs match their transfer
+  FAIL  the running balance is honest
+```
+
+One of those corruption attempts is instructive: trying to insert a second
+CREDIT for a transfer that already had one was **blocked by the schema**
+(`uq_ledger_one_entry_per_direction`) before it could break anything. The
+database refused to let us plant the fault.
+
 ## Retrying never pays twice
 
 A cat taps Send. The money moves. The reply is lost in a tunnel. The phone
@@ -404,11 +470,11 @@ Without a key that is two transfers. So `POST /v1/transfers` **requires** an
 `Idempotency-Key` header - required, not optional, because optional would mean
 the safe path is the one a client has to remember to opt into.
 
-| Situation | What happens |
-|---|---|
-| New key | Do the work. Store the answer. |
-| Same key, same request | Return the **stored** answer. Move no money. |
-| Same key, **different** request | `409 IDEMPOTENCY_KEY_CONFLICT` |
+| Situation                       | What happens                                 |
+| ------------------------------- | -------------------------------------------- |
+| New key                         | Do the work. Store the answer.               |
+| Same key, same request          | Return the **stored** answer. Move no money. |
+| Same key, **different** request | `409 IDEMPOTENCY_KEY_CONFLICT`               |
 
 A replay is byte-for-byte the original answer, with the original status, plus
 one header: `Idempotent-Replay: true`.
@@ -486,6 +552,55 @@ DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours';
 24 hours is Stripe's window. That difference in lifetime is the main reason
 this is its own table rather than a column on `transfers` - here we can delete
 freely, and there we must never delete at all.
+
+## Proof it holds under load
+
+Six waves of fifteen concurrent requests, from a seeded generator so the inputs
+repeat exactly - a deliberate mix of affordable transfers, amounts nobody can
+afford, and retries of requests already in flight:
+
+```
+  6 waves x 15 concurrent requests = 90 sent
+     64  completed
+     21  INSUFFICIENT_FUNDS
+      3  IDEMPOTENCY_KEY_CONFLICT
+      2  replayed
+```
+
+All nine invariants are checked **after every wave**, not only at the end, so a
+failure names the wave that caused it.
+
+The exact counts drift a little between runs even with a fixed seed, because the
+order in which concurrent requests reach the database is genuine concurrency,
+not something a seed controls. That is the point: the assertions are ranges and
+invariants, never exact tallies. A test that demanded "exactly 64 completed"
+would be testing the scheduler.
+
+### And the twenty-cats test
+
+```
+Whiskers has 500.00 treats. 20 transfers of 41.66 at the same instant.
+Only 12 can possibly succeed (12 x 41.66 = 499.92).
+
+  HTTP 201: 12
+  HTTP 409: 8
+  refusal codes: {'INSUFFICIENT_FUNDS': 8}
+
+  handle   | cached | from_ledger | result
+ @whiskers |      8 |           8 | match
+ @luna     |  49992 |       49992 | match
+```
+
+### The ledger really is append-only
+
+Not a claim in a migration file - a fact checked from application code:
+
+```
+✓ refuses an UPDATE
+✓ refuses a DELETE
+✓ refuses a TRUNCATE, which skips row triggers
+✓ says what to do instead
+```
 
 ## History reads from the ledger, not from transfers
 

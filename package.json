@@ -16,6 +16,7 @@
     "db:migrate": "pnpm --filter @meowpay/api migration:run",
     "db:migrate:revert": "pnpm --filter @meowpay/api migration:revert",
     "db:seed": "pnpm --filter @meowpay/api seed",
+    "db:reconcile": "pnpm --filter @meowpay/api reconcile",
     "api:dev": "pnpm --filter @meowpay/shared build && pnpm --filter @meowpay/api dev",
     "api:build": "pnpm -r build",
     "api:test": "pnpm --filter @meowpay/shared build && pnpm --filter @meowpay/api test",

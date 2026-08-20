@@ -5,6 +5,12 @@ import { TypeOrmModule } from '@nestjs/typeorm'
 import type { Env } from '../config/env.config'
 import { ENTITIES } from './entities'
 
+function pickLogging(nodeEnv: string): Array<'error' | 'warn'> | false {
+  if (nodeEnv === 'test') return false
+  if (nodeEnv === 'development') return ['error', 'warn']
+  return ['error']
+}
+
 @Module({
   imports: [
     TypeOrmModule.forRootAsync({
@@ -43,8 +49,12 @@ import { ENTITIES } from './entities'
         migrationsRun: false,
 
         // Show the SQL while developing so the row locks are visible.
-        logging:
-          config.getOrThrow<string>('NODE_ENV') === 'development' ? ['error', 'warn'] : ['error'],
+        //
+        // Silent under test on purpose. The suite provokes duplicate keys and
+        // append-only triggers deliberately, and TypeORM prints every one as a
+        // "query failed" block - which buries the actual test result under
+        // errors that ARE the test.
+        logging: pickLogging(config.getOrThrow<string>('NODE_ENV')),
 
         // Fail fast instead of hanging a request forever on a dead database.
         connectTimeoutMS: 5_000,
