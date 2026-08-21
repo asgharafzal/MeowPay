@@ -1,0 +1,80 @@
+name: CI
+
+# Proves the claim the README makes: this runs from a clean clone.
+# Nothing here is cached from a developer machine - a fresh checkout, a fresh
+# Postgres, migrations from nothing, and the full test suite against it.
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      # Postgres 18: the migration refuses to run on anything older, because
+      # uuidv7() is built in from 18 and the schema depends on it.
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: meowpay
+          POSTGRES_PASSWORD: meowpay
+          POSTGRES_DB: meowpay
+        ports:
+          - 5434:5432
+        # Wait for "ready to accept queries", not just "process started".
+        options: >-
+          --health-cmd "pg_isready -U meowpay -d meowpay"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5434
+      POSTGRES_USER: meowpay
+      POSTGRES_PASSWORD: meowpay
+      POSTGRES_DB: meowpay
+      NODE_ENV: test
+      LOG_FORMAT: json
+      LOG_LEVEL: silent
+      API_PORT: 3001
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm -r build
+
+      - name: Typecheck
+        run: pnpm -r typecheck
+
+      - name: Lint
+        run: pnpm -r lint
+
+      - name: Migrate
+        run: pnpm db:migrate
+
+      - name: Seed
+        run: pnpm db:seed
+
+      - name: Test
+        run: pnpm -r test
+
+      # The last word. After the whole suite has hammered the database with
+      # concurrent transfers, refusals and retries, the books must still add up.
+      - name: Reconcile
+        run: pnpm db:reconcile
