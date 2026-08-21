@@ -29,7 +29,16 @@ cp .env.example .env        # safe local defaults, no real secrets
 pnpm db:up                  # starts Postgres 18, waits until it is really ready
 pnpm db:migrate             # creates the tables, rules and triggers
 pnpm db:seed                # four demo cats with opening balances
-pnpm api:dev                # starts the API on http://localhost:3001
+pnpm dev                    # starts the API (3001) and the web app (3000)
+```
+
+Then open **http://localhost:3000** and pick a cat.
+
+Or run them separately:
+
+```bash
+pnpm api:dev                # API only,  http://localhost:3001
+pnpm web:dev                # web only,  http://localhost:3000
 ```
 
 Then check it is alive:
@@ -395,6 +404,99 @@ service compares the real numbers with the predicted ones and rolls the whole
 thing back if they differ. If the database disagrees, the lock did not hold -
 and everything downstream, including `balance_after` on the ledger, is a lie.
 
+## The four screens
+
+| Screen | What it is for |
+|---|---|
+| `/` | Pick your cat. A demo sign-in, and it says so on the page. |
+| `/wallet` | Your balance and what has happened to it. |
+| `/send` | Send treats. |
+| `/transfers/[id]` | The receipt — **both ledger entries, side by side**. |
+
+The receipt screen exists to make double-entry visible rather than merely
+claimed:
+
+```
+The ledger entries
+Every completed transfer writes exactly two: one out, one in, the same amount.
+
+  DIRECTION          AMOUNT      BALANCE AFTER
+  DEBIT              -12.34             487.66
+  CREDIT             +12.34             262.34
+```
+
+### The idempotency key is created when the form opens
+
+Not when the button is pressed. This is the single most important line of
+frontend code in the project:
+
+```ts
+// The initialiser runs once, on mount.
+const [key, setKey] = useState(() => crypto.randomUUID())
+```
+
+If the key were minted per click, a cat who double-taps sends **two different
+keys**, the server sees two different requests, and the whole mechanism becomes
+decoration. The server would be perfect and the money would still go twice.
+
+The key changes only after a payment finishes, because the next payment is a new
+attempt. A **refused** payment keeps its key — retrying it is still the same
+attempt and should get the same answer.
+
+Proven by double-clicking Send in a real browser:
+
+```
+key on screen: 0fe6501c-1446-4561-b4ce-0013fe92fc92
+button disabled before click: false     <- not relying on the disabled state
+(two clicks, back to back)
+
+ transfers | total_moved
+         1 |        1234
+```
+
+The button *is* disabled while a request is in flight, but that is a courtesy,
+not the protection. The key is the protection.
+
+### No optimistic updates on money
+
+There is no `onMutate` adding the transfer to the list before the server agrees
+to it. Optimistic updates are lovely for a "like" button; on money they are a
+lie with a rollback attached. The screen says sent, the request fails, the
+number jumps backwards — and a cat who saw "sent" and closed the app never
+learns it did not happen.
+
+Nothing changes on screen until the server has committed and said so.
+
+### Amounts are parsed with the shared money code
+
+```ts
+const result = parseTreats(amountText)   // never parseFloat, never Number(x) * 100
+```
+
+Same function the API tests use, from the same package. One implementation of
+that maths in the whole system.
+
+### One click, traced end to end
+
+The browser mints its own request id and sends it. The API keeps it rather than
+making its own, so one click is a single story from the browser to the database.
+
+On screen, when something fails:
+
+```
+Not enough treats.
+INSUFFICIENT_FUNDS
+Quote this to support: web_dee8400427ec466f96486f480a59e32b
+```
+
+In the server log, the same id:
+
+```json
+{"requestId":"web_dee8400427ec466f96486f480a59e32b","statusCode":409,
+ "errorCode":"INSUFFICIENT_FUNDS","msg":"POST /v1/transfers failed: INSUFFICIENT_FUNDS"}
+{"requestId":"web_dee8400427ec466f96486f480a59e32b","responseTime":15,"msg":"request completed"}
+```
+
 ## Checking the books
 
 ```bash
@@ -439,7 +541,7 @@ disagree, every statement line is wrong and no single transaction can be audited
 without replaying all of history.
 
 **"only the issuer is negative"** checks that the treasury's negative balance is
-exactly the treats everyone else holds. That number *is* the money in the world;
+exactly the treats everyone else holds. That number _is_ the money in the world;
 if it drifts, treats exist that nobody issued.
 
 ### The checks have been shown to catch things
@@ -664,6 +766,7 @@ index on `created_at`.
 
 ```
 apps/
+  web/             Next.js app - the four screens
   api/
     src/
       cats/          Cat entity

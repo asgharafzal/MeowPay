@@ -1,0 +1,32 @@
+{
+  "name": "@meowpay/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint 'app/**/*.{ts,tsx}' 'lib/**/*.{ts,tsx}'"
+  },
+  "dependencies": {
+    "@meowpay/shared": "workspace:*",
+    "@tanstack/react-query": "^5.62.0",
+    "next": "16.3.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9.18.0",
+    "tailwindcss": "^4",
+    "typescript": "^5",
+    "typescript-eslint": "^8.20.0"
+  },
+  "packageManager": "pnpm@11.8.0",
+  "description": "MeowPay web app - pick a cat, see your treats, send some."
+}

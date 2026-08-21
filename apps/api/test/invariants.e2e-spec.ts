@@ -127,9 +127,35 @@ describe('the books, under load', () => {
         'INSUFFICIENT_FUNDS',
         'IDEMPOTENCY_KEY_CONFLICT',
         'SELF_TRANSFER_NOT_ALLOWED',
+        // LOCK_TIMEOUT belongs on this list, and it took a busy machine to
+        // notice. Fifteen concurrent transfers among four cats means every
+        // request wants the same two rows, and `SET LOCAL lock_timeout = '3s'`
+        // eventually tells one of them to come back later.
+        //
+        // That is the design working, not failing: a 503 saying "busy" is a
+        // far better answer than a request that holds a connection until
+        // something else falls over. Under real load with real numbers of
+        // accounts it is vanishingly rare - here it is engineered to happen.
+        'LOCK_TIMEOUT',
+        // Same reasoning: two transfers can still be told to retry if the
+        // database decides to break a wait, and that answer is safe because
+        // the transaction rolled back completely.
+        'TRANSFER_CONFLICT',
       ])
 
       expect(Object.keys(outcomes).filter((code) => !expected.has(code))).toEqual([])
+    })
+
+    it('sheds load rather than losing money when it does', () => {
+      // Whatever share of requests were turned away for contention, the
+      // important part is what it did NOT do: no money moved for them. That is
+      // checked by the invariants below, which run after every wave.
+      const shed = (outcomes.LOCK_TIMEOUT ?? 0) + (outcomes.TRANSFER_CONFLICT ?? 0)
+      const total = Object.values(outcomes).reduce((sum, n) => sum + n, 0)
+
+      // A guard, not a target: if most of the storm were being turned away,
+      // something is wrong with the locking rather than with the machine.
+      expect(shed).toBeLessThan(total / 2)
     })
 
     it('leaves every rule about money intact', async () => {
