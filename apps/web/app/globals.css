@@ -1,26 +1,77 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 :root {
   --background: #ffffff;
   --foreground: #171717;
-}
+  --surface: #ffffff;
+  --border: rgb(0 0 0 / 0.15);
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  /*
+   * Tells the browser to draw its OWN controls in the right theme.
+   *
+   * A dropdown popup, a scrollbar and a date picker are drawn by the operating
+   * system, not by our CSS. Without this line the browser assumes light mode
+   * and paints the popup white - while the text inside it inherits our light
+   * dark-mode colour. White on white, and the list looks empty.
+   *
+   * This is the actual fix for that bug. Everything below is belt and braces.
+   */
+  color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --background: #0a0a0a;
     --foreground: #ededed;
+    --surface: #171717;
+    --border: rgb(255 255 255 / 0.15);
   }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  /*
+   * A real stack. This said `Arial, Helvetica, sans-serif` because that is what
+   * the Next.js starter leaves behind, and it referenced two font variables
+   * that were never defined.
+   */
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    sans-serif;
+}
+
+/*
+ * Form controls, in both themes.
+ *
+ * `color-scheme` above handles this correctly in Chrome, Safari and Firefox on
+ * most platforms. These rules are here because a few Linux and Windows builds
+ * still paint the option list from the page's own colours, and an unreadable
+ * dropdown is not a bug worth leaving to chance.
+ */
+select,
+option {
+  background-color: var(--surface);
+  color: var(--foreground);
+}
+
+/* Give every focusable control a visible focus ring, for keyboard users. */
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -106,7 +106,7 @@ export default function SendPage() {
             value={toHandle}
             onChange={(event) => setToHandle(event.target.value)}
             required
-            className="mt-1.5 w-full rounded-lg border border-black/15 bg-transparent px-3 py-2.5 dark:border-white/15"
+            className="mt-1.5 w-full rounded-lg border border-black/15 bg-white px-3 py-2.5 dark:border-white/15 dark:bg-neutral-900"
           >
             <option value="">Choose a cat</option>
             {recipients.map((option) => (
@@ -131,7 +131,7 @@ export default function SendPage() {
             inputMode="decimal"
             placeholder="12.34"
             required
-            className="mt-1.5 w-full rounded-lg border border-black/15 bg-transparent px-3 py-2.5 tabular-nums dark:border-white/15"
+            className="mt-1.5 w-full rounded-lg border border-black/15 bg-white px-3 py-2.5 dark:bg-neutral-900 tabular-nums dark:border-white/15"
           />
 
           {amountProblem && <p className="mt-1.5 text-sm text-red-700">{amountProblem}</p>}
@@ -153,7 +153,7 @@ export default function SendPage() {
             value={note}
             onChange={(event) => setNote(event.target.value.slice(0, MAX_NOTE_LENGTH))}
             placeholder="for the fish"
-            className="mt-1.5 w-full rounded-lg border border-black/15 bg-transparent px-3 py-2.5 dark:border-white/15"
+            className="mt-1.5 w-full rounded-lg border border-black/15 bg-white px-3 py-2.5 dark:border-white/15 dark:bg-neutral-900"
           />
           <p className="mt-1 text-right text-xs text-black/35 dark:text-white/35">
             {note.length}/{MAX_NOTE_LENGTH}
